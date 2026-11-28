@@ -1,0 +1,68 @@
+name: FFX Lightning Dodger (Windows x64)
+
+on:
+  push:
+    paths:
+      - "ffx-lightning-dodger/**"
+      - ".github/workflows/ffx-lightning-dodger.yml"
+  pull_request:
+    paths:
+      - "ffx-lightning-dodger/**"
+      - ".github/workflows/ffx-lightning-dodger.yml"
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: ffx-lightning-dodger
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ffx-lightning-dodger
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run unit & integration tests
+        run: cargo test
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build release Windows x64 executable
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Verify executable size (< 8 MB)
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/ffx-lightning-dodger.exe"
+          if (-not (Test-Path $exe)) {
+            Write-Error "Executable not found at $exe"
+            exit 1
+          }
+          $size = (Get-Item $exe).Length
+          $mb = [math]::Round($size / 1MB, 2)
+          Write-Host "Built $exe ($size bytes / $mb MB)"
+          if ($size -ge 8388608) {
+            Write-Error "Executable exceeds 8 MB budget ($size bytes >= 8388608 bytes)"
+            exit 1
+          }
+
+      - name: Upload ffx-lightning-dodger.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffx-lightning-dodger-windows-x64
+          path: ffx-lightning-dodger/target/x86_64-pc-windows-msvc/release/ffx-lightning-dodger.exe
+          if-no-files-found: error
