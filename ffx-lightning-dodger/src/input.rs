@@ -154,23 +154,29 @@ impl Default for Slot0ClashMonitor {
     }
 }
 
+/// Extracts the executable filename from a Windows or POSIX full path.
+pub fn extract_exe_basename(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
 /// Returns true if a full executable path ends with `ffx.exe` (ASCII case-insensitive).
 pub fn is_ffx_exe_path(path: &str) -> bool {
-    let basename = path.rsplit(['\\', '/']).next().unwrap_or(path);
-    basename.eq_ignore_ascii_case("ffx.exe")
+    extract_exe_basename(path).eq_ignore_ascii_case("ffx.exe")
 }
 
 /// Exact fallback title match if `OpenProcess` cannot query the foreground image name.
 pub fn is_ffx_window_title(title: &str) -> bool {
-    title == "FINAL FANTASY X"
+    title.trim().eq_ignore_ascii_case("FINAL FANTASY X")
 }
 
-/// Snapshot of foreground window focus, UIPI status, and target capture geometry.
-#[derive(Debug, Clone, Copy, Default)]
+/// Snapshot of foreground window focus, background FFX presence, UIPI status, and capture geometry.
+#[derive(Debug, Clone, Default)]
 pub struct ForegroundInfo {
     pub ffx_focused: bool,
+    pub ffx_running: bool,
     pub self_focused: bool,
     pub uipi_blocked: bool,
+    pub active_window_label: String,
     pub capture_target: Option<CaptureTarget>,
 }
 
@@ -189,7 +195,7 @@ pub struct CaptureTarget {
 mod platform {
     use super::*;
     use std::mem::size_of;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, RECT};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
         ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
         MONITORINFO, MonitorFromPoint, MonitorFromWindow,
@@ -210,9 +216,10 @@ mod platform {
         XINPUT_GAMEPAD_A, XINPUT_STATE, XInputGetState,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+        EnumWindows, GetClientRect, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
-    use windows::core::PWSTR;
+    use windows::core::{BOOL, PWSTR};
 
     pub struct Win32KeySender;
 
@@ -388,16 +395,77 @@ mod platform {
         }
     }
 
+    const FFX_RUNNING_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+    fn is_hwnd_ffx(hwnd: HWND) -> bool {
+        unsafe {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != 0
+                && let Ok(proc_handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            {
+                let _guard = HandleGuard(proc_handle);
+                if let Some(path) = query_process_image_path(proc_handle) {
+                    return is_ffx_exe_path(&path);
+                }
+            }
+            is_ffx_window_title(&query_window_title(hwnd))
+        }
+    }
+
+    unsafe extern "system" fn enum_find_ffx_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            if is_hwnd_ffx(hwnd) {
+                let out = lparam.0 as *mut HWND;
+                if !out.is_null() {
+                    *out = hwnd;
+                }
+                return BOOL(0);
+            }
+            BOOL(1)
+        }
+    }
+
+    fn find_ffx_window() -> Option<HWND> {
+        unsafe {
+            let mut found = HWND::default();
+            let _ = EnumWindows(
+                Some(enum_find_ffx_proc),
+                LPARAM(&mut found as *mut HWND as isize),
+            );
+            if found.0.is_null() { None } else { Some(found) }
+        }
+    }
+
+    /// Restores (if minimized) and brings a visible `FFX.exe` window to the foreground.
+    pub fn focus_ffx_window() -> bool {
+        let Some(hwnd) = find_ffx_window() else {
+            return false;
+        };
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd).as_bool()
+        }
+    }
+
     struct CachedPidInfo {
         pid: u32,
         is_ffx: bool,
         uipi_blocked: bool,
+        label: String,
     }
 
     pub struct ForegroundInspector {
         self_pid: u32,
         self_elevated: bool,
         cached: Option<CachedPidInfo>,
+        last_running_check: Option<Instant>,
+        cached_ffx_running: bool,
     }
 
     impl ForegroundInspector {
@@ -409,41 +477,79 @@ mod platform {
                 self_pid,
                 self_elevated,
                 cached: None,
+                last_running_check: None,
+                cached_ffx_running: false,
             }
+        }
+
+        fn poll_ffx_running(&mut self) -> bool {
+            let due = self
+                .last_running_check
+                .map(|t| t.elapsed() >= FFX_RUNNING_POLL_INTERVAL)
+                .unwrap_or(true);
+            if due {
+                self.cached_ffx_running = find_ffx_window().is_some();
+                self.last_running_check = Some(Instant::now());
+            }
+            self.cached_ffx_running
         }
 
         pub fn inspect(&mut self) -> ForegroundInfo {
             unsafe {
                 let hwnd = GetForegroundWindow();
                 if hwnd.0.is_null() {
-                    return ForegroundInfo::default();
+                    let ffx_running = self.poll_ffx_running();
+                    return ForegroundInfo {
+                        ffx_running,
+                        ..ForegroundInfo::default()
+                    };
                 }
 
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(hwnd, Some(&mut pid));
                 let self_focused = pid == self.self_pid;
 
-                let (is_ffx, uipi_blocked) = if let Some(c) = &self.cached
+                let (is_ffx, uipi_blocked, active_window_label) = if let Some(c) = &self.cached
                     && c.pid == pid
                 {
-                    (c.is_ffx, c.uipi_blocked)
+                    (c.is_ffx, c.uipi_blocked, c.label.clone())
                 } else {
-                    let (matched, elevated) = if pid != 0
+                    let (matched, elevated, label) = if pid != 0
                         && let Ok(proc_handle) =
                             OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
                     {
                         let _guard = HandleGuard(proc_handle);
-                        let matched = query_process_image_path(proc_handle)
-                            .map(|p| is_ffx_exe_path(&p))
-                            .unwrap_or_else(|| is_ffx_window_title(&query_window_title(hwnd)));
+                        let (matched, label) = match query_process_image_path(proc_handle) {
+                            Some(path) => (
+                                is_ffx_exe_path(&path),
+                                extract_exe_basename(&path).to_string(),
+                            ),
+                            None => {
+                                let title = query_window_title(hwnd);
+                                let matched = is_ffx_window_title(&title);
+                                let label = if title.is_empty() {
+                                    format!("PID {pid}")
+                                } else {
+                                    title
+                                };
+                                (matched, label)
+                            }
+                        };
                         let elevated = if matched {
                             is_process_handle_elevated(proc_handle).unwrap_or(false)
                         } else {
                             false
                         };
-                        (matched, elevated)
+                        (matched, elevated, label)
                     } else {
-                        (is_ffx_window_title(&query_window_title(hwnd)), false)
+                        let title = query_window_title(hwnd);
+                        let matched = is_ffx_window_title(&title);
+                        let label = if title.is_empty() {
+                            format!("PID {pid}")
+                        } else {
+                            title
+                        };
+                        (matched, false, label)
                     };
 
                     let blocked = matched && elevated && !self.self_elevated;
@@ -451,8 +557,17 @@ mod platform {
                         pid,
                         is_ffx: matched,
                         uipi_blocked: blocked,
+                        label: label.clone(),
                     });
-                    (matched, blocked)
+                    (matched, blocked, label)
+                };
+
+                let ffx_running = if is_ffx {
+                    self.cached_ffx_running = true;
+                    self.last_running_check = Some(Instant::now());
+                    true
+                } else {
+                    self.poll_ffx_running()
                 };
 
                 let capture_target = if is_ffx {
@@ -463,8 +578,10 @@ mod platform {
 
                 ForegroundInfo {
                     ffx_focused: is_ffx,
+                    ffx_running,
                     self_focused,
                     uipi_blocked,
+                    active_window_label,
                     capture_target,
                 }
             }
@@ -521,6 +638,10 @@ mod platform {
         None
     }
 
+    pub fn focus_ffx_window() -> bool {
+        false
+    }
+
     pub struct ForegroundInspector;
 
     impl ForegroundInspector {
@@ -545,8 +666,8 @@ mod platform {
 }
 
 pub use platform::{
-    ForegroundInspector, HighResTimerGuard, Win32KeySender, primary_monitor_target,
-    query_xinput_slot0,
+    ForegroundInspector, HighResTimerGuard, Win32KeySender, focus_ffx_window,
+    primary_monitor_target, query_xinput_slot0,
 };
 
 #[cfg(test)]
@@ -667,6 +788,13 @@ mod tests {
 
     #[test]
     fn ffx_process_and_title_matching() {
+        assert_eq!(
+            extract_exe_basename(
+                r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY FFX&FFX-2 HD Remaster\FFX.exe"
+            ),
+            "FFX.exe"
+        );
+        assert_eq!(extract_exe_basename("notepad.exe"), "notepad.exe");
         assert!(is_ffx_exe_path(
             r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY FFX&FFX-2 HD Remaster\FFX.exe"
         ));
@@ -674,6 +802,7 @@ mod tests {
         assert!(!is_ffx_exe_path(r"C:\Games\FFX-2.exe"));
         assert!(!is_ffx_exe_path(r"C:\Windows\notepad.exe"));
         assert!(is_ffx_window_title("FINAL FANTASY X"));
+        assert!(is_ffx_window_title("  Final Fantasy X "));
         assert!(!is_ffx_window_title("FINAL FANTASY X-2"));
     }
 
