@@ -153,7 +153,7 @@ impl KeyRuleEngine {
             };
         }
 
-        // Priority 2: Context-aware global hotkeys (`F8` / `F9`).
+        // Priority 2: Context-aware global hotkeys (`[` / `]`).
         let hotkeys_active =
             ctx.ffx_focused || ctx.self_focused || ctx.armed || !ctx.require_ffx_focus;
         if hotkeys_active {
@@ -363,12 +363,12 @@ pub use platform::{HotkeyThreadHandle, spawn_hotkey_thread};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{VK_C, VK_F8, VK_F9};
+    use crate::config::{VK_C, VK_OEM_4, VK_OEM_6};
 
     fn base_ctx() -> KeyHookContext {
         KeyHookContext {
-            start_pause_vk: VK_F8,
-            reset_vk: VK_F9,
+            start_pause_vk: VK_OEM_4,
+            reset_vk: VK_OEM_6,
             dodge_vk: VK_C,
             armed: false,
             require_ffx_focus: true,
@@ -383,11 +383,11 @@ mod tests {
     fn context_aware_hotkey_swallow_and_passthrough_rules() {
         let mut eng = KeyRuleEngine::new();
 
-        // 1. Paused on Notepad with Focus Guard ON -> PassThrough (does not hijack F8/F9!)
+        // 1. Paused on Notepad with Focus Guard ON -> PassThrough (does not hijack '[' / ']'!)
         let ctx_idle_other = base_ctx();
         let d = eng.evaluate(
             KeyEventInput {
-                vk: VK_F8,
+                vk: VK_OEM_4,
                 is_down: true,
                 injected: false,
             },
@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(d, KeyDecision::PASS);
         eng.evaluate(
             KeyEventInput {
-                vk: VK_F8,
+                vk: VK_OEM_4,
                 is_down: false,
                 injected: false,
             },
@@ -410,7 +410,7 @@ mod tests {
         };
         let d = eng.evaluate(
             KeyEventInput {
-                vk: VK_F8,
+                vk: VK_OEM_4,
                 is_down: true,
                 injected: false,
             },
@@ -427,7 +427,7 @@ mod tests {
         // Key-repeat while held: swallowed, no duplicate toggle
         let repeat = eng.evaluate(
             KeyEventInput {
-                vk: VK_F8,
+                vk: VK_OEM_4,
                 is_down: true,
                 injected: false,
             },
@@ -443,7 +443,7 @@ mod tests {
         // Key-up of swallowed key is also swallowed cleanly
         let up = eng.evaluate(
             KeyEventInput {
-                vk: VK_F8,
+                vk: VK_OEM_4,
                 is_down: false,
                 injected: false,
             },
@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(
             eng.evaluate(
                 KeyEventInput {
-                    vk: VK_F9,
+                    vk: VK_OEM_6,
                     is_down: true,
                     injected: false,
                 },
@@ -478,7 +478,7 @@ mod tests {
         );
         eng.evaluate(
             KeyEventInput {
-                vk: VK_F9,
+                vk: VK_OEM_6,
                 is_down: false,
                 injected: false,
             },
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(
             eng.evaluate(
                 KeyEventInput {
-                    vk: VK_F8,
+                    vk: VK_OEM_4,
                     is_down: true,
                     injected: false,
                 },
@@ -506,7 +506,7 @@ mod tests {
         );
         eng.evaluate(
             KeyEventInput {
-                vk: VK_F8,
+                vk: VK_OEM_4,
                 is_down: false,
                 injected: false,
             },
@@ -521,7 +521,7 @@ mod tests {
         assert_eq!(
             eng.evaluate(
                 KeyEventInput {
-                    vk: VK_F8,
+                    vk: VK_OEM_4,
                     is_down: true,
                     injected: false,
                 },

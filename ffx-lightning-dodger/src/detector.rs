@@ -263,14 +263,18 @@ pub fn spawn_detector_thread(
             while !state.shutdown.load(Ordering::Relaxed) {
                 let now = Instant::now();
 
-                // 1. Update foreground / UIPI status
+                // 1. Update foreground / UIPI / FFX running status
                 let fg = inspector.inspect();
                 let prev_ffx = state.ffx_focused.swap(fg.ffx_focused, Ordering::Relaxed);
+                let prev_running = state.ffx_running.swap(fg.ffx_running, Ordering::Relaxed);
                 let prev_self = state.self_focused.swap(fg.self_focused, Ordering::Relaxed);
                 let prev_uipi = state.uipi_blocked.swap(fg.uipi_blocked, Ordering::Relaxed);
+                let label_changed = state.set_active_window_label(&fg.active_window_label);
                 if prev_ffx != fg.ffx_focused
+                    || prev_running != fg.ffx_running
                     || prev_self != fg.self_focused
                     || prev_uipi != fg.uipi_blocked
+                    || label_changed
                 {
                     state.request_repaint();
                 }

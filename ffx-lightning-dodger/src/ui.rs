@@ -14,10 +14,10 @@ use std::sync::mpsc::SyncSender;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub const WINDOW_WIDTH: f32 = 330.0;
-pub const WINDOW_HEIGHT_COLLAPSED: f32 = 270.0;
-pub const WINDOW_HEIGHT_EXPANDED: f32 = 450.0;
-const BANNER_EXTRA_HEIGHT: f32 = 32.0;
+pub const WINDOW_WIDTH: f32 = 350.0;
+pub const WINDOW_HEIGHT_COLLAPSED: f32 = 280.0;
+const MIN_WINDOW_HEIGHT: f32 = 240.0;
+const MAX_AUTO_WINDOW_HEIGHT: f32 = 720.0;
 
 const BG_DARK: Color32 = Color32::from_rgb(0x14, 0x17, 0x1F);
 const SURFACE_CARD: Color32 = Color32::from_rgb(0x1E, 0x22, 0x2D);
@@ -198,24 +198,11 @@ impl DodgerApp {
 
         let uipi_blocked = self.state.uipi_blocked.load(Ordering::Relaxed);
         let clash_banner = self.state.is_clash_banner_active();
-        let has_banner = uipi_blocked || clash_banner;
-
-        let base_h = if self.advanced_open {
-            WINDOW_HEIGHT_EXPANDED
-        } else {
-            WINDOW_HEIGHT_COLLAPSED
-        };
-        let target_h = base_h + if has_banner { BANNER_EXTRA_HEIGHT } else { 0.0 };
-        if (target_h - self.last_window_height).abs() > 0.5 {
-            self.last_window_height = target_h;
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
-                WINDOW_WIDTH,
-                target_h,
-            )));
-        }
 
         let armed = self.state.armed.load(Ordering::Relaxed);
         let phase = self.state.status_phase.load(Ordering::Relaxed);
+        let ffx_running = self.state.ffx_running.load(Ordering::Relaxed);
+        let require_ffx_focus = self.state.require_ffx_focus.load(Ordering::Relaxed);
         let dodge_count = self.state.dodge_count.load(Ordering::Relaxed);
         let dodge_pulse = self.state.is_dodge_pulse_active();
         let live_mean_y = self.state.live_mean_y();
@@ -229,26 +216,20 @@ impl DodgerApp {
                     .color(TEXT_PRIMARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let pin_text = if self.config.always_on_top {
-                    "📌 Top: ON"
+                let on_top_color = if self.config.always_on_top {
+                    TEXT_PRIMARY
                 } else {
-                    "📌 Top: OFF"
+                    TEXT_MUTED
                 };
-                let pin_btn = egui::Button::new(RichText::new(pin_text).size(11.0).color(
-                    if self.config.always_on_top {
-                        TEXT_PRIMARY
-                    } else {
-                        TEXT_MUTED
-                    },
-                ))
-                .fill(if self.config.always_on_top {
-                    ACCENT_BLUE
-                } else {
-                    SURFACE_CARD
-                })
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE));
-                if ui.add(pin_btn).clicked() {
-                    self.config.always_on_top = !self.config.always_on_top;
+                let resp = ui
+                    .checkbox(
+                        &mut self.config.always_on_top,
+                        RichText::new("Always on top").size(11.5).color(on_top_color),
+                    )
+                    .on_hover_text(
+                        "Keep this window floating above other windows (works over FFX in Borderless Windowed mode).",
+                    );
+                if resp.changed() {
                     self.mark_config_dirty();
                 }
             });
@@ -294,9 +275,15 @@ impl DodgerApp {
         let (status_color, status_text) = if !armed || phase == PHASE_PAUSED {
             (TEXT_MUTED, "● PAUSED")
         } else if phase == PHASE_STANDBY_UNFOCUSED {
-            (WARNING_AMBER, "● STANDBY — FFX Unfocused")
+            if ffx_running {
+                (WARNING_AMBER, "● STANDBY — Click into FFX")
+            } else {
+                (WARNING_AMBER, "● STANDBY — FFX.exe not running")
+            }
         } else if dodge_pulse {
             (PULSE_EMERALD, "● ARMED — Dodge Triggered!")
+        } else if !require_ffx_focus {
+            (ACCENT_BLUE, "● ARMED — Watching Screen (Dry Run)")
         } else {
             (ACCENT_BLUE, "● ARMED — Watching FFX")
         };
@@ -400,7 +387,10 @@ impl DodgerApp {
         .min_size(Vec2::new(ui.available_width(), 32.0));
 
         if ui.add(cta).clicked() {
-            self.state.toggle_armed(&self.audio_tx);
+            let now_armed = self.state.toggle_armed(&self.audio_tx);
+            if now_armed && self.state.require_ffx_focus.load(Ordering::Relaxed) {
+                crate::input::focus_ffx_window();
+            }
         }
 
         ui.add_space(6.0);
@@ -531,6 +521,9 @@ impl DodgerApp {
                     RichText::new("(Confirm scan code)")
                         .size(10.5)
                         .color(TEXT_MUTED),
+                )
+                .on_hover_text(
+                    "FFX PC ignores keyboard Confirm while a gamepad stick is actively tilted — move with keyboard arrows/WASD while dodging.",
                 );
             });
 
@@ -563,7 +556,7 @@ impl DodgerApp {
                             egui::Slider::new(&mut self.config.key_hold_ms, 35..=150)
                                 .suffix(" ms"),
                         )
-                        .on_hover_text("Hold >= 45 ms so FFX's 30 FPS input loop registers it reliably.")
+                        .on_hover_text("Hold >= 65 ms (~2 full 30 FPS frames) so FFX registers it reliably.")
                         .changed()
                     {
                         self.mark_config_dirty();
@@ -616,6 +609,29 @@ impl DodgerApp {
                         });
                     ui.add(bar);
                     ui.end_row();
+
+                    ui.label(RichText::new("Active Window:").size(11.5).color(TEXT_MUTED));
+                    let ffx_focused = self.state.ffx_focused.load(Ordering::Relaxed);
+                    let active_label = self.state.active_window_label();
+                    let (win_text, win_color) = if ffx_focused {
+                        ("FFX.exe (focused)".to_string(), PULSE_EMERALD)
+                    } else {
+                        let base = if active_label.is_empty() {
+                            "—"
+                        } else {
+                            active_label.as_str()
+                        };
+                        if ffx_running {
+                            (format!("{base} (FFX running)"), TEXT_MUTED)
+                        } else {
+                            (format!("{base} (FFX not found)"), WARNING_AMBER)
+                        }
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(win_text).size(11.0).color(win_color))
+                            .truncate(),
+                    );
+                    ui.end_row();
                 });
 
             ui.add_space(3.0);
@@ -649,6 +665,33 @@ impl DodgerApp {
             {
                 self.mark_config_dirty();
             }
+
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Tip: Use keyboard arrows/WASD to move — FFX PC ignores keyboard 'C' while a gamepad stick is tilted.")
+                    .size(10.5)
+                    .color(TEXT_MUTED),
+            );
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Reset Defaults").size(10.5))
+                                .fill(SURFACE_CARD)
+                                .stroke(Stroke::new(1.0, BORDER_SUBTLE)),
+                        )
+                        .clicked()
+                    {
+                        self.config = UserConfig::default();
+                        self.chime_input_text = self.config.chime_every_n.to_string();
+                        self.state.rebind_slot.store(REBIND_NONE, Ordering::Release);
+                        self.rebind_feedback =
+                            Some(("Restored default settings".into(), Instant::now()));
+                        self.mark_config_dirty();
+                    }
+                });
+            });
         }
 
         // Reactive + lightweight telemetry repaint cadence
@@ -663,6 +706,7 @@ impl DodgerApp {
 
 impl eframe::App for DodgerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -670,7 +714,27 @@ impl eframe::App for DodgerApp {
                     .inner_margin(Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| {
-                self.render_ui(ui);
+                let mut content_height = 0.0f32;
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let resp = ui.vertical(|ui| {
+                            self.render_ui(ui);
+                        });
+                        content_height = resp.response.rect.height();
+                    });
+
+                // Auto-fit window height to rendered content so Advanced Settings & checkboxes never clip.
+                let target_h = (content_height + 20.0)
+                    .ceil()
+                    .clamp(MIN_WINDOW_HEIGHT, MAX_AUTO_WINDOW_HEIGHT);
+                if (target_h - self.last_window_height).abs() >= 2.0 {
+                    self.last_window_height = target_h;
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                        WINDOW_WIDTH,
+                        target_h,
+                    )));
+                }
             });
     }
 

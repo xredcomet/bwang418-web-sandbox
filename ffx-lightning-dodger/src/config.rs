@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 
 pub const VK_ESCAPE: u16 = 0x1B;
 pub const VK_C: u16 = 0x43;
-pub const VK_F8: u16 = 0x77;
-pub const VK_F9: u16 = 0x78;
+pub const VK_OEM_4: u16 = 0xDB; // '['
+pub const VK_OEM_6: u16 = 0xDD; // ']'
 
 pub const DEFAULT_CHIME_EVERY_N: u32 = 205;
 pub const DEFAULT_VOLUME: f32 = 0.65;
 pub const DEFAULT_REACTION_DELAY_MS: u32 = 25;
-pub const DEFAULT_KEY_HOLD_MS: u32 = 50;
+pub const DEFAULT_KEY_HOLD_MS: u32 = 70;
 pub const DEFAULT_REFRACTORY_MS: u32 = 150;
 pub const DEFAULT_FLASH_THRESHOLD: f32 = 0.80;
 
@@ -77,8 +77,8 @@ impl Default for UserConfig {
         Self {
             chime_every_n: DEFAULT_CHIME_EVERY_N,
             volume: DEFAULT_VOLUME,
-            start_pause_vk: VK_F8,
-            reset_vk: VK_F9,
+            start_pause_vk: VK_OEM_4,
+            reset_vk: VK_OEM_6,
             dodge_vk: VK_C,
             reaction_delay_ms: DEFAULT_REACTION_DELAY_MS,
             key_hold_ms: DEFAULT_KEY_HOLD_MS,
@@ -125,8 +125,8 @@ impl UserConfig {
             || !is_bindable_vk(self.dodge_vk);
 
         if any_invalid || self.has_duplicate_keys() {
-            self.start_pause_vk = VK_F8;
-            self.reset_vk = VK_F9;
+            self.start_pause_vk = VK_OEM_4;
+            self.reset_vk = VK_OEM_6;
             self.dodge_vk = VK_C;
         }
 
@@ -289,11 +289,11 @@ mod tests {
         let cfg = UserConfig::default();
         assert_eq!(cfg.chime_every_n, 205);
         assert!((cfg.volume - 0.65).abs() < 1e-6);
-        assert_eq!(cfg.start_pause_vk, VK_F8);
-        assert_eq!(cfg.reset_vk, VK_F9);
+        assert_eq!(cfg.start_pause_vk, VK_OEM_4);
+        assert_eq!(cfg.reset_vk, VK_OEM_6);
         assert_eq!(cfg.dodge_vk, VK_C);
         assert_eq!(cfg.reaction_delay_ms, 25);
-        assert_eq!(cfg.key_hold_ms, 50);
+        assert_eq!(cfg.key_hold_ms, 70);
         assert_eq!(cfg.refractory_ms, 150);
         assert!((cfg.flash_threshold - 0.80).abs() < 1e-6);
         assert!(cfg.clash_reset);
@@ -306,8 +306,8 @@ mod tests {
         let cfg = UserConfig {
             chime_every_n: 0,
             volume: 2.5,
-            start_pause_vk: VK_F8,
-            reset_vk: VK_F8, // duplicate!
+            start_pause_vk: VK_OEM_4,
+            reset_vk: VK_OEM_4, // duplicate!
             dodge_vk: VK_C,
             reaction_delay_ms: 999,
             key_hold_ms: 10,
@@ -325,8 +325,8 @@ mod tests {
         assert_eq!(cfg.refractory_ms, MIN_REFRACTORY_MS);
         assert!((cfg.flash_threshold - MIN_FLASH_THRESHOLD).abs() < 1e-6);
         // Duplicate keys fell back to defaults
-        assert_eq!(cfg.start_pause_vk, VK_F8);
-        assert_eq!(cfg.reset_vk, VK_F9);
+        assert_eq!(cfg.start_pause_vk, VK_OEM_4);
+        assert_eq!(cfg.reset_vk, VK_OEM_6);
         assert_eq!(cfg.dodge_vk, VK_C);
     }
 
@@ -353,7 +353,7 @@ mod tests {
     fn try_rebind_rejects_duplicates_and_escape() {
         let mut cfg = UserConfig::default();
         assert_eq!(
-            cfg.try_rebind(KeySlot::StartPause, VK_F9),
+            cfg.try_rebind(KeySlot::StartPause, VK_OEM_6),
             Err(RebindError::DuplicateKey(KeySlot::Reset))
         );
         assert_eq!(
@@ -370,7 +370,7 @@ mod tests {
         );
 
         // Rebinding to same key succeeds as no-op
-        assert_eq!(cfg.try_rebind(KeySlot::StartPause, VK_F8), Ok(()));
+        assert_eq!(cfg.try_rebind(KeySlot::StartPause, VK_OEM_4), Ok(()));
         // Rebinding to an unused key succeeds (e.g. F6 = 0x75)
         assert_eq!(cfg.try_rebind(KeySlot::StartPause, 0x75), Ok(()));
         assert_eq!(cfg.start_pause_vk, 0x75);
@@ -408,8 +408,10 @@ mod tests {
 
     #[test]
     fn vk_labels_cover_common_and_extended_keys() {
-        assert_eq!(KeyBinding::new(VK_F8).label(), "F8");
-        assert_eq!(KeyBinding::new(VK_F9).label(), "F9");
+        assert_eq!(KeyBinding::new(VK_OEM_4).label(), "[");
+        assert_eq!(KeyBinding::new(VK_OEM_6).label(), "]");
+        assert_eq!(KeyBinding::new(0x77).label(), "F8");
+        assert_eq!(KeyBinding::new(0x78).label(), "F9");
         assert_eq!(KeyBinding::new(0x87).label(), "F24");
         assert_eq!(KeyBinding::new(VK_C).label(), "C");
         assert_eq!(KeyBinding::new(0x35).label(), "5");

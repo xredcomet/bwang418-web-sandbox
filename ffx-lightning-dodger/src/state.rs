@@ -62,6 +62,7 @@ pub struct AppState {
 
     /// Live OS / capture telemetry published by Thread 3.
     pub ffx_focused: AtomicBool,
+    pub ffx_running: AtomicBool,
     pub self_focused: AtomicBool,
     pub uipi_blocked: AtomicBool,
     pub live_mean_y_bits: AtomicU32,
@@ -73,6 +74,7 @@ pub struct AppState {
 
     start_instant: Instant,
     egui_ctx: RwLock<Option<egui::Context>>,
+    active_window_label: RwLock<String>,
 }
 
 impl AppState {
@@ -96,6 +98,7 @@ impl AppState {
             captured_rebind_vk: AtomicU16::new(0),
             rebind_cancelled: AtomicBool::new(false),
             ffx_focused: AtomicBool::new(false),
+            ffx_running: AtomicBool::new(false),
             self_focused: AtomicBool::new(false),
             uipi_blocked: AtomicBool::new(false),
             live_mean_y_bits: AtomicU32::new(0.0f32.to_bits()),
@@ -105,6 +108,7 @@ impl AppState {
             shutdown: AtomicBool::new(false),
             start_instant: Instant::now(),
             egui_ctx: RwLock::new(None),
+            active_window_label: RwLock::new(String::new()),
         }
     }
 
@@ -162,6 +166,28 @@ impl AppState {
     pub fn set_live_mean_y(&self, value: f32) {
         self.live_mean_y_bits
             .store(value.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn active_window_label(&self) -> String {
+        self.active_window_label
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// Updates the active foreground window label only when changed, returning `true` if modified.
+    pub fn set_active_window_label(&self, label: &str) -> bool {
+        if let Ok(guard) = self.active_window_label.read()
+            && guard.as_str() == label
+        {
+            return false;
+        }
+        if let Ok(mut guard) = self.active_window_label.write() {
+            guard.clear();
+            guard.push_str(label);
+            return true;
+        }
+        false
     }
 
     /// Toggles `armed` while preserving `dodge_count`, enqueuing `Start` or `Stop` audio cue.
@@ -290,5 +316,17 @@ mod tests {
         assert_eq!(state.trigger_clash_reset(&tx), 17);
         assert_eq!(state.dodge_count.load(Ordering::Relaxed), 0);
         assert_eq!(rx.try_recv().unwrap(), AudioEvent::ClashReset);
+    }
+
+    #[test]
+    fn active_window_label_tracks_changes() {
+        let state = AppState::from_config(&UserConfig::default());
+        assert_eq!(state.active_window_label(), "");
+        assert!(!state.set_active_window_label(""));
+        assert!(state.set_active_window_label("FFX.exe"));
+        assert_eq!(state.active_window_label(), "FFX.exe");
+        assert!(!state.set_active_window_label("FFX.exe"));
+        assert!(state.set_active_window_label("notepad.exe"));
+        assert_eq!(state.active_window_label(), "notepad.exe");
     }
 }

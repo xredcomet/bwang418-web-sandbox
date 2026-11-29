@@ -56,8 +56,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("FFX Lightning Dodger")
             .with_inner_size([WINDOW_WIDTH, WINDOW_HEIGHT_COLLAPSED])
-            .with_min_inner_size([WINDOW_WIDTH, WINDOW_HEIGHT_COLLAPSED])
-            .with_resizable(false)
+            .with_min_inner_size([WINDOW_WIDTH, 240.0])
+            .with_resizable(true)
             .with_maximize_button(false),
         ..Default::default()
     };
